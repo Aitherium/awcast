@@ -8,11 +8,13 @@
 // standard includes
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -215,6 +217,68 @@ namespace nvhttp {
   // Set by TLS verify callback, read by launch/resume handler (single-threaded HTTPS server)
   std::string last_verified_client_cert;  ///< Last client certificate accepted by the TLS verify callback.  // NOSONAR(cpp:S5421): intentionally mutable global
   std::string last_verified_client_name;  ///< Friendly name of last client certificate accepted by the TLS verify callback. // NOSONAR(cpp:S5421): intentionally mutable global
+  std::atomic<bool> active_client_input_allowed {true};  ///< Lock-free mirror of the active client's input_allowed flag.  // NOSONAR(cpp:S5421): intentionally mutable global
+  std::atomic<int64_t> active_client_expires_at {0};  ///< Lock-free mirror of the active client's optional UNIX epoch expiry.  // NOSONAR(cpp:S5421): intentionally mutable global
+
+  /**
+   * @brief Return the current wall-clock time as UNIX epoch seconds.
+   */
+  int64_t current_epoch_seconds() {
+    return static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+      ).count()
+    );
+  }
+
+  /**
+   * @brief Synchronize lock-free active-client permission atomics from paired-client state.
+   *
+   * @note The caller must hold `client_auth_mutex()`.
+   */
+  void sync_active_client_permissions_locked() {
+    if (last_verified_client_cert.empty()) {
+      active_client_input_allowed.store(true, std::memory_order_release);
+      active_client_expires_at.store(0, std::memory_order_release);
+      return;
+    }
+
+    bool matched = false;
+    bool allowed = false;
+    int64_t expires_at = 0;
+
+    auto active_x509 = crypto::x509(last_verified_client_cert);
+    for (const auto &named_cert : client_root.named_devices) {
+      bool same_cert = (named_cert.cert == last_verified_client_cert);
+      if (!same_cert && active_x509) {
+        if (auto stored_x509 = crypto::x509(named_cert.cert); stored_x509 && X509_cmp(stored_x509.get(), active_x509.get()) == 0) {
+          same_cert = true;
+        }
+      }
+      if (!same_cert) {
+        continue;
+      }
+
+      if (matched) {
+        // Duplicate certificate identity fails closed.
+        allowed = false;
+        expires_at = 0;
+        break;
+      }
+
+      matched = true;
+      allowed = named_cert.enabled && named_cert.input_allowed;
+      expires_at = named_cert.expires_at;
+    }
+
+    if (!matched) {
+      allowed = false;
+      expires_at = 0;
+    }
+
+    active_client_input_allowed.store(allowed, std::memory_order_release);
+    active_client_expires_at.store(expires_at, std::memory_order_release);
+  }
 
   /**
    * @brief Case-insensitive map used for HTTP headers and query parameters.
@@ -454,6 +518,7 @@ namespace nvhttp {
     std::lock_guard lock {client_auth_mutex()};
     client_root = std::move(client);
     rebuild_client_cert_chain();
+    sync_active_client_permissions_locked();
   }
 
   /**
@@ -484,6 +549,7 @@ namespace nvhttp {
     });
     client_root.named_devices.emplace_back(std::move(named_cert));
     rebuild_client_cert_chain();
+    sync_active_client_permissions_locked();
 
     if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
       save_state();
@@ -546,8 +612,11 @@ namespace nvhttp {
       launch_session->rtsp_iv_counter = 0;
     }
     launch_session->rtsp_url_scheme = launch_session->rtsp_cipher ? "rtspenc://"s : "rtsp://"s;
-    launch_session->client_cert = last_verified_client_cert;
-    launch_session->client_name = last_verified_client_name;
+    {
+      std::lock_guard lock {client_auth_mutex()};
+      launch_session->client_cert = last_verified_client_cert;
+      launch_session->client_name = last_verified_client_name;
+    }
 
     // Generate the unique identifiers for this connection that we will send later during RTSP handshake
     std::array<unsigned char, 8> raw_payload;
@@ -1342,11 +1411,9 @@ namespace nvhttp {
       named_cert_node["name"] = named_cert.name;
       named_cert_node["uuid"] = named_cert.uuid;
       named_cert_node["enabled"] = named_cert.enabled;
+      named_cert_node["input_allowed"] = named_cert.input_allowed;
       if (named_cert.expires_at > 0) {
         named_cert_node["expires_at"] = named_cert.expires_at;
-      }
-      if (!named_cert.input_allowed) {
-        named_cert_node["input_allowed"] = named_cert.input_allowed;
       }
       named_cert_nodes.push_back(named_cert_node);
     }
@@ -1763,6 +1830,7 @@ namespace nvhttp {
 
       last_verified_client_cert = pem;
       last_verified_client_name = client_name;
+      sync_active_client_permissions_locked();
       verified = 1;
 
       return verified;
@@ -1845,6 +1913,7 @@ namespace nvhttp {
     std::lock_guard lock {client_auth_mutex()};
     client_root = {};
     cert_chain.clear();
+    sync_active_client_permissions_locked();
     save_state();
   }
 
@@ -1861,6 +1930,7 @@ namespace nvhttp {
     }
 
     rebuild_client_cert_chain();
+    sync_active_client_permissions_locked();
     save_state();
     return removed;
   }
@@ -1871,11 +1941,89 @@ namespace nvhttp {
       if (named_cert.uuid == uuid) {
         named_cert.enabled = enabled;
         rebuild_client_cert_chain();
+        sync_active_client_permissions_locked();
         save_state();
         return true;
       }
     }
     return false;
+  }
+
+  bool set_client_permissions(const std::string_view uuid, const bool input_allowed, const std::optional<int64_t> expires_at) {
+    if (uuid.empty()) {
+      return false;
+    }
+
+    std::lock_guard lock {client_auth_mutex()};
+    for (auto &named_cert : client_root.named_devices) {
+      if (named_cert.uuid == uuid) {
+        named_cert.input_allowed = input_allowed;
+        if (expires_at.has_value()) {
+          named_cert.expires_at = *expires_at;
+        }
+        rebuild_client_cert_chain();
+        sync_active_client_permissions_locked();
+        if (!config::sunshine.flags[config::flag::FRESH_STATE]) {
+          save_state();
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool is_active_client_input_allowed() {
+    if (!active_client_input_allowed.load(std::memory_order_acquire)) {
+      return false;
+    }
+    const auto expires_at = active_client_expires_at.load(std::memory_order_acquire);
+    if (expires_at > 0 && current_epoch_seconds() >= expires_at) {
+      return false;
+    }
+    return true;
+  }
+
+  bool is_client_input_allowed(const std::string_view cert_pem) {
+    if (cert_pem.empty()) {
+      return is_active_client_input_allowed();
+    }
+
+    std::lock_guard lock {client_auth_mutex()};
+    if (!last_verified_client_cert.empty() && cert_pem == last_verified_client_cert) {
+      return is_active_client_input_allowed();
+    }
+
+    const auto now_epoch = current_epoch_seconds();
+    auto evaluate_by_pem = [&](const std::string_view target_pem) -> std::optional<bool> {
+      bool matched = false;
+      bool allowed = false;
+      for (const auto &named_cert : client_root.named_devices) {
+        if (named_cert.cert != target_pem) {
+          continue;
+        }
+        if (matched) {
+          return false;
+        }
+        matched = true;
+        allowed = named_cert.enabled &&
+                  named_cert.input_allowed &&
+                  (named_cert.expires_at <= 0 || now_epoch < named_cert.expires_at);
+      }
+      if (!matched) {
+        return std::nullopt;
+      }
+      return allowed;
+    };
+
+    if (const auto result = evaluate_by_pem(cert_pem); result.has_value()) {
+      return *result;
+    }
+
+    const auto canonical_pem = canonical_certificate_pem(cert_pem);
+    if (canonical_pem.empty() || canonical_pem == cert_pem) {
+      return false;
+    }
+    return evaluate_by_pem(canonical_pem).value_or(false);
   }
 
   /**
@@ -1937,6 +2085,9 @@ namespace nvhttp {
       std::lock_guard lock {client_auth_mutex()};
       client_root = {};
       cert_chain.clear();
+      last_verified_client_cert.clear();
+      last_verified_client_name.clear();
+      sync_active_client_permissions_locked();
     }
 
     std::string add_client(const std::string &name, std::string cert, bool enabled) {
@@ -1958,6 +2109,7 @@ namespace nvhttp {
       duplicate.uuid = uuid_util::uuid_t::generate().string();
       client_root.named_devices.emplace_back(std::move(duplicate));
       rebuild_client_cert_chain();
+      sync_active_client_permissions_locked();
       save_state();
       return true;
     }
@@ -1988,6 +2140,18 @@ namespace nvhttp {
 
     void reload_client_state() {
       load_state();
+    }
+
+    void set_active_client_certificate(const std::string_view cert) {
+      std::lock_guard lock {client_auth_mutex()};
+      if (cert.empty()) {
+        last_verified_client_cert.clear();
+        last_verified_client_name.clear();
+      } else {
+        auto canonical = canonical_certificate_pem(cert);
+        last_verified_client_cert = canonical.empty() ? std::string {cert} : std::move(canonical);
+      }
+      sync_active_client_permissions_locked();
     }
   }  // namespace test_support
 #endif

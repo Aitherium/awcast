@@ -34,6 +34,16 @@ namespace input {
   void reset(std::shared_ptr<input_t> &input);
 
   /**
+   * @brief Clear queued input and release any held keys/buttons for a retained client session.
+   *
+   * Used when an active client is demoted to view-only mode so no keys, mouse buttons,
+   * or gamepad inputs remain latched.
+   *
+   * @param session_id Stable paired-client identity used by alloc().
+   */
+  void reset_session(std::string_view session_id);
+
+  /**
    * @brief Destroy every retained virtual gamepad session.
    *
    * Retained gamepads survive a paused transport connection so they can be reused on resume. Call this when the

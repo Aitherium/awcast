@@ -355,6 +355,36 @@ namespace nvhttp {
    * @return true if the client was found and updated.
    */
   bool set_client_enabled(std::string_view uuid, bool enabled);
+
+  /**
+   * @brief Update input permission and optional expiry for a paired client.
+   *
+   * @param uuid The UUID of the client.
+   * @param input_allowed Whether remote input injection is permitted for this client.
+   * @param expires_at Optional UNIX epoch expiry in seconds (0 clears expiry; omitted leaves expiry unchanged).
+   * @return `true` if the client was found and updated.
+   */
+  bool set_client_permissions(std::string_view uuid, bool input_allowed, std::optional<int64_t> expires_at = std::nullopt);
+
+  /**
+   * @brief Check whether the currently authenticated GameStream client is permitted to inject input.
+   *
+   * Thread-safe and lock-free on the hot input dispatch path. Fails closed when the active
+   * client has `input_allowed == false`, is disabled or unpaired, or its `expires_at` TTL has elapsed.
+   *
+   * @return `true` when remote input injection is allowed for the active client.
+   */
+  bool is_active_client_input_allowed();
+
+  /**
+   * @brief Check whether a specific paired client certificate is permitted to inject input.
+   *
+   * Falls back to @ref is_active_client_input_allowed when `cert_pem` is empty.
+   *
+   * @param cert_pem PEM-encoded certificate of the client owning the stream session.
+   * @return `true` when the client is enabled, unexpired, and has `input_allowed == true`.
+   */
+  bool is_client_input_allowed(std::string_view cert_pem);
   /**
    * @brief Get cert by UUID.
    *
@@ -461,6 +491,13 @@ namespace nvhttp {
      * @brief Reload paired-client authorization state from the configured state file.
      */
     void reload_client_state();
+
+    /**
+     * @brief Set or clear the active verified client certificate for input-permission tests.
+     *
+     * @param cert PEM-encoded certificate to mark active, or empty to clear the active client.
+     */
+    void set_active_client_certificate(std::string_view cert);
   }  // namespace test_support
 #endif
 }  // namespace nvhttp

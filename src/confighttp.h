@@ -201,6 +201,14 @@ namespace confighttp {
    */
   void saveApp(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief Update paired-client input permissions and optional expiry live.
+   *
+   * @param response HTTPS response receiving the JSON result.
+   * @param request Authenticated, CSRF protected JSON request.
+   */
+  void updateClientPermissions(const resp_https_t &response, const req_https_t &request);
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Replace native permission statuses for deterministic HTTP tests.

@@ -200,3 +200,56 @@ TEST_F(ClientAuthorizationTest, ConcurrentStateChangesRemainConsistent) {
   ASSERT_TRUE(nvhttp::set_client_enabled(uuid, false));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
 }
+
+TEST_F(ClientAuthorizationTest, ClientPermissionsPersistAndTrackActiveClient) {
+  const auto credentials = test_utils::certificates::generate_ca_credentials("Sunshine Assist Client");
+  const auto uuid = nvhttp::test_support::add_client("assist-guest", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+
+  EXPECT_FALSE(nvhttp::set_client_permissions("", false));
+  EXPECT_FALSE(nvhttp::set_client_permissions("missing-uuid", false));
+
+  nvhttp::test_support::set_active_client_certificate(credentials.x509);
+  EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+  EXPECT_TRUE(nvhttp::is_client_input_allowed(credentials.x509));
+
+  const auto future_epoch = static_cast<int64_t>(
+    std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()
+    ).count()
+  ) + 900;
+
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, false, future_epoch));
+  EXPECT_TRUE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+  EXPECT_FALSE(nvhttp::is_client_input_allowed(credentials.x509));
+
+  nvhttp::test_support::reset_client_state();
+  nvhttp::test_support::reload_client_state();
+  nvhttp::test_support::set_active_client_certificate(credentials.x509);
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+  EXPECT_FALSE(nvhttp::is_client_input_allowed(credentials.x509));
+
+  // Elevate live without modifying expires_at.
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true));
+  EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+  EXPECT_TRUE(nvhttp::is_client_input_allowed(credentials.x509));
+
+  const auto clients = nvhttp::get_all_clients();
+  ASSERT_EQ(clients.size(), 1U);
+  EXPECT_TRUE(clients.at(0).at("input_allowed").get<bool>());
+  EXPECT_EQ(clients.at(0).at("expires_at").get<int64_t>(), future_epoch);
+
+  // Expired TTL fails closed for both TLS authorization and input injection.
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {1}));
+  EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+  EXPECT_FALSE(nvhttp::is_client_input_allowed(credentials.x509));
+
+  // Clearing expiry restores access, and unpairing active client fails closed.
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {0}));
+  EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+  ASSERT_TRUE(nvhttp::unpair_client(uuid));
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+  EXPECT_FALSE(nvhttp::is_client_input_allowed(credentials.x509));
+}

@@ -28,6 +28,7 @@
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "nvhttp.h"
 #include "platform/common.h"
 #include "process.h"
 #include "stream.h"
@@ -1279,6 +1280,11 @@ namespace stream {
         std::copy(payload.end() - 16, payload.end(), std::begin(iv));
       }
 
+      if (!nvhttp::is_client_input_allowed(session->client_cert)) {
+        BOOST_LOG(verbose) << "Dropping remote input packet: client is view-only"sv;
+        return;
+      }
+
       input::passthrough(session->input, std::move(plaintext));
     });
 
@@ -1341,6 +1347,10 @@ namespace stream {
 
       // IDX_INPUT_DATA callback will attempt to decrypt unencrypted data, therefore we need pass it directly
       if (type == packetTypes[IDX_INPUT_DATA]) {
+        if (!nvhttp::is_client_input_allowed(session->client_cert)) {
+          BOOST_LOG(verbose) << "Dropping remote input packet: client is view-only"sv;
+          return;
+        }
         plaintext.erase(std::begin(plaintext), std::begin(plaintext) + 4);
         input::passthrough(session->input, std::move(plaintext));
       } else {

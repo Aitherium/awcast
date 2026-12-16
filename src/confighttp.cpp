@@ -10,9 +10,11 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <new>
 #include <optional>
 #include <string_view>
@@ -1484,6 +1486,120 @@ namespace confighttp {
   }
 
   /**
+   * @brief Update paired-client input permissions and optional expiry live.
+   * @param response The HTTP response object.
+   * @param request The HTTP request object.
+   * The body for the POST request should be JSON serialized in the following format:
+   * @code{.json}
+   * {
+   *   "uuid": "<uuid>",
+   *   "input_allowed": true,
+   *   "expires_at": 1797412345
+   * }
+   * @endcode
+   *
+   * @api_examples{/api/clients/permissions|:| POST|:| {"uuid":"<uuid>","input_allowed":true}}
+   */
+  void updateClientPermissions(const resp_https_t &response, const req_https_t &request) {
+    if (!check_content_type(response, request, "application/json")) {
+      return;
+    }
+    if (!authenticate(response, request)) {
+      return;
+    }
+    std::string client_id = get_client_id(request);
+    if (!validate_csrf_token(response, request, client_id)) {
+      return;
+    }
+
+    print_req(request);
+
+    std::stringstream ss;
+    ss << request->content.rdbuf();
+    try {
+      const nlohmann::json input_tree = nlohmann::json::parse(ss.str());
+      if (!input_tree.is_object()) {
+        bad_request(response, "Expected JSON object");
+        return;
+      }
+
+      if (!input_tree.contains("uuid") || !input_tree["uuid"].is_string()) {
+        bad_request(response, "Missing or invalid 'uuid'");
+        return;
+      }
+      const std::string uuid = input_tree["uuid"].get<std::string>();
+      if (uuid.empty()) {
+        bad_request(response, "Missing or invalid 'uuid'");
+        return;
+      }
+
+      if (!input_tree.contains("input_allowed") || !input_tree["input_allowed"].is_boolean()) {
+        bad_request(response, "Missing or invalid 'input_allowed'");
+        return;
+      }
+      const bool input_allowed = input_tree["input_allowed"].get<bool>();
+
+      std::optional<int64_t> expires_at;
+      if (input_tree.contains("expires_at") && !input_tree["expires_at"].is_null()) {
+        if (input_tree["expires_at"].is_number_unsigned()) {
+          const auto uval = input_tree["expires_at"].get<uint64_t>();
+          if (uval > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            bad_request(response, "Invalid 'expires_at'");
+            return;
+          }
+          expires_at = static_cast<int64_t>(uval);
+        } else if (input_tree["expires_at"].is_number_integer()) {
+          const auto ival = input_tree["expires_at"].get<int64_t>();
+          if (ival < 0) {
+            bad_request(response, "Invalid 'expires_at'");
+            return;
+          }
+          expires_at = ival;
+        } else {
+          bad_request(response, "Invalid 'expires_at'");
+          return;
+        }
+      }
+
+      const bool updated = nvhttp::set_client_permissions(uuid, input_allowed, expires_at);
+
+      if (updated) {
+        const auto cert = nvhttp::get_cert_by_uuid(uuid);
+        if (!cert.empty()) {
+          if (!input_allowed) {
+            input::reset_session(cert);
+          }
+          if (expires_at.has_value() && *expires_at > 0) {
+            const auto now_epoch = static_cast<int64_t>(
+              std::chrono::duration_cast<std::chrono::seconds>(
+                std::chrono::system_clock::now().time_since_epoch()
+              ).count()
+            );
+            if (now_epoch >= *expires_at) {
+              rtsp_stream::terminate_sessions_by_cert(cert);
+              if (rtsp_stream::session_count() == 0 && proc::proc.running() > 0) {
+                proc::proc.terminate();
+              }
+            }
+          }
+        }
+      }
+
+      nlohmann::json output_tree;
+      output_tree["status"] = updated;
+      output_tree["uuid"] = uuid;
+      output_tree["input_allowed"] = input_allowed;
+      if (expires_at.has_value()) {
+        output_tree["expires_at"] = *expires_at;
+      }
+      send_response(response, output_tree);
+    } catch (const nlohmann::json::exception &e) {
+      BOOST_LOG(warning) << "Update Client Permissions: "sv << e.what();
+      bad_request(response, e.what());
+    }
+  }
+
+  /**
    * @brief Unpair a client.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2587,6 +2703,7 @@ namespace confighttp {
     server.resource["^/api/clients/unpair$"]["POST"] = unpair;
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
+    server.resource["^/api/clients/permissions$"]["POST"] = updateClientPermissions;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

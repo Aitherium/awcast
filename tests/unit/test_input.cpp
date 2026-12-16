@@ -27,7 +27,9 @@ extern "C" {
 
 // local includes
 #include "src/config.h"
+#include "src/crypto.h"
 #include "src/input.h"
+#include "src/nvhttp.h"
 #include "src/platform/virtualhid_input.h"
 #include "src/utility.h"
 #include "src/video.h"
@@ -1078,4 +1080,89 @@ TEST_F(InputGamepadSessionTest, RetargetsNativeTouchAndPenWithoutApplyingTheMoni
   send_packet(pen, SS_PEN_MAGIC);
   EXPECT_EQ(client.touch->submit_count(), touch_count);
   EXPECT_EQ(client.pen->submit_count(), pen_count);
+}
+
+TEST_F(InputGamepadSessionTest, DropsRemoteInputPacketsWhenActiveClientIsViewOnly) {
+  config::input.keyboard = true;
+  config::input.key_repeat_delay = std::chrono::milliseconds {0};
+
+  const bool original_fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
+  config::sunshine.flags[config::flag::FRESH_STATE] = true;
+  nvhttp::test_support::reset_client_state();
+  auto cleanup = util::fail_guard([&]() {
+    input::testing::set_input_packet_hook({});
+    input::testing::set_input_task_sink({});
+    input::testing::reset_keyboard_state();
+    input::testing::release_held_mouse_buttons();
+    nvhttp::test_support::reset_client_state();
+    config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
+  });
+
+  const auto credentials = crypto::gen_creds("Sunshine View-Only Client", 2048);
+  const auto uuid = nvhttp::test_support::add_client("view-only-guest", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, false));
+  nvhttp::test_support::set_active_client_certificate(credentials.x509);
+  ASSERT_FALSE(nvhttp::is_active_client_input_allowed());
+
+  auto session = input::alloc(std::make_shared<safe::mail_raw_t>(), credentials.x509);
+  ASSERT_NE(session, nullptr);
+
+  std::size_t dispatch_count = 0;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {});
+  input::testing::set_input_packet_hook([&dispatch_count](std::uint32_t) {
+    ++dispatch_count;
+  });
+
+  auto send_raw = [&](auto packet, std::uint32_t magic) {
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little(magic);
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    input::passthrough(session, std::move(bytes));
+  };
+
+  NV_KEYBOARD_PACKET key_pkt {};
+  key_pkt.keyCode = 0x41;
+  NV_REL_MOUSE_MOVE_PACKET mouse_pkt {};
+  mouse_pkt.deltaX = util::endian::big<std::int16_t>(5);
+  NV_MOUSE_BUTTON_PACKET btn_pkt {};
+  btn_pkt.button = 1;
+  NV_MULTI_CONTROLLER_PACKET pad_pkt {};
+  pad_pkt.controllerNumber = 0;
+  pad_pkt.activeGamepadMask = 1;
+  SS_TOUCH_PACKET touch_pkt {};
+  touch_pkt.eventType = LI_TOUCH_EVENT_DOWN;
+
+  // View-only mode cleanly drops keyboard, mouse, gamepad, and touch packets.
+  send_raw(key_pkt, KEY_DOWN_EVENT_MAGIC);
+  send_raw(mouse_pkt, MOUSE_MOVE_REL_MAGIC_GEN5);
+  send_raw(btn_pkt, MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+  send_raw(pad_pkt, MULTI_CONTROLLER_MAGIC_GEN5);
+  send_raw(touch_pkt, SS_TOUCH_MAGIC);
+  EXPECT_EQ(input::testing::queued_input_packet_count(session), 0U);
+  input::testing::process_queued_messages(session);
+  EXPECT_EQ(dispatch_count, 0U);
+
+  // Live elevation allows remote input without re-pairing.
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true));
+  ASSERT_TRUE(nvhttp::is_active_client_input_allowed());
+  send_raw(key_pkt, KEY_DOWN_EVENT_MAGIC);
+  send_raw(mouse_pkt, MOUSE_MOVE_REL_MAGIC_GEN5);
+  send_raw(btn_pkt, MOUSE_BUTTON_DOWN_EVENT_MAGIC_GEN5);
+  send_raw(pad_pkt, MULTI_CONTROLLER_MAGIC_GEN5);
+  send_raw(touch_pkt, SS_TOUCH_MAGIC);
+  EXPECT_EQ(input::testing::queued_input_packet_count(session), 5U);
+  input::testing::process_queued_messages(session);
+  EXPECT_EQ(dispatch_count, 5U);
+  EXPECT_EQ(input::testing::queued_input_packet_count(session), 0U);
+
+  // Packets already queued before demotion are also dropped cleanly during drain.
+  dispatch_count = 0;
+  send_raw(key_pkt, KEY_DOWN_EVENT_MAGIC);
+  ASSERT_EQ(input::testing::queued_input_packet_count(session), 1U);
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, false));
+  input::testing::process_queued_messages(session);
+  EXPECT_EQ(dispatch_count, 0U);
+  EXPECT_EQ(input::testing::queued_input_packet_count(session), 0U);
 }

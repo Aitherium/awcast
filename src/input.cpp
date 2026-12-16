@@ -33,6 +33,7 @@ extern "C" {
 #include "globals.h"
 #include "input.h"
 #include "logging.h"
+#include "nvhttp.h"
 #include "platform/common.h"
 #include "platform/virtualhid_input.h"
 #include "thread_pool.h"
@@ -2222,6 +2223,11 @@ namespace input {
       }
     }
 
+    if (!nvhttp::is_active_client_input_allowed()) {
+      BOOST_LOG(verbose) << "Dropping queued remote input packet: active client is view-only"sv;
+      return true;
+    }
+
     // Print the final input packet
     input::print(payload);
 
@@ -2311,6 +2317,11 @@ namespace input {
    * @param input_data The input message.
    */
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
+    if (!nvhttp::is_active_client_input_allowed()) {
+      BOOST_LOG(verbose) << "Dropping remote input packet: active client is view-only"sv;
+      return;
+    }
+
     NV_INPUT_HEADER header {};
     if (!validate_input_packet(input_data, &header)) {
       if (input_data.size() >= sizeof(header)) {
@@ -2412,6 +2423,34 @@ namespace input {
 
     // Ensure input is synchronous, by using the task_pool
     task_pool.push(reset_input_state, input);
+  }
+
+  void reset_session(const std::string_view session_id) {
+    if (session_id.empty()) {
+      return;
+    }
+
+    std::shared_ptr<input_t> input;
+    {
+      auto &state = retained_input_state();
+      std::lock_guard lock {state.mutex};
+      const auto iter = state.inputs.find(session_id);
+      if (iter == state.inputs.end()) {
+        return;
+      }
+      input = iter->second;
+    }
+
+    {
+      std::lock_guard lock {input->input_queue_lock};
+      input->input_queue.clear();
+    }
+
+    task_pool.cancel(key_press_repeat_id);
+    task_pool.cancel(input->mouse_left_button_timeout);
+    dispatch_input_task([input = std::move(input)]() {
+      reset_input_state(input);
+    });
   }
 
   void terminate_gamepads() {

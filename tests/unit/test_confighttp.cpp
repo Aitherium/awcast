@@ -345,6 +345,7 @@ protected:
     server->resource["^/pairing-test$"]["POST"] = confighttp::savePin;
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
+    server->resource["^/api/clients/permissions$"]["POST"] = confighttp::updateClientPermissions;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
     // Start server
@@ -2247,4 +2248,90 @@ TEST_F(ConfigHttpTest, SaveAppOmitsNullOptionalFieldsAndPreservesConfiguredValue
     EXPECT_FALSE(app.at("prep-cmd").at(0).contains("undo"));
     EXPECT_FALSE(app.at("prep-cmd").at(0).contains("elevated"));
   }
+}
+
+TEST_F(ConfigHttpTest, UpdateClientPermissionsEnforcesAuthAndTogglesLive) {
+  using json = nlohmann::json;
+
+  const bool original_fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
+  config::sunshine.flags[config::flag::FRESH_STATE] = true;
+  nvhttp::test_support::reset_client_state();
+  auto cleanup = util::fail_guard([&]() {
+    nvhttp::test_support::reset_client_state();
+    config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
+  });
+
+  // Unauthenticated request is rejected with 401.
+  SimpleWeb::CaseInsensitiveMultimap unauth_headers;
+  unauth_headers.emplace("Content-Type", "application/json");
+  const auto unauth_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", "any-uuid"}, {"input_allowed", false}}.dump(),
+    unauth_headers
+  );
+  ASSERT_EQ(unauth_resp->status_code, "401 Unauthorized");
+
+  const auto headers = authenticated_json_headers();
+
+  // Invalid payloads return 400 Bad Request.
+  for (const auto &bad_body : std::array<std::string, 5> {
+         "not-json",
+         json {{"input_allowed", true}}.dump(),
+         json {{"uuid", ""}, {"input_allowed", true}}.dump(),
+         json {{"uuid", "u1"}, {"input_allowed", "yes"}}.dump(),
+         json {{"uuid", "u1"}, {"input_allowed", true}, {"expires_at", -5}}.dump(),
+       }) {
+    const auto bad_resp = client->request("POST", "/api/clients/permissions", bad_body, headers);
+    ASSERT_EQ(bad_resp->status_code, "400 Bad Request") << "body=" << bad_body;
+  }
+
+  // Unknown UUID returns status=false without error.
+  const auto unknown_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", "nonexistent-uuid"}, {"input_allowed", false}}.dump(),
+    headers
+  );
+  ASSERT_EQ(unknown_resp->status_code, "200 OK");
+  EXPECT_FALSE(json::parse(unknown_resp->content.string()).at("status").get<bool>());
+
+  // Paired active client toggles view-only <-> control live via POST /api/clients/permissions.
+  const auto credentials = crypto::gen_creds("Sunshine Live Assist Client", 2048);
+  const auto uuid = nvhttp::test_support::add_client("assist-client", credentials.x509, true);
+  ASSERT_FALSE(uuid.empty());
+  nvhttp::test_support::set_active_client_certificate(credentials.x509);
+  ASSERT_TRUE(nvhttp::is_active_client_input_allowed());
+
+  const auto future_epoch = static_cast<int64_t>(
+    std::chrono::duration_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now().time_since_epoch()
+    ).count()
+  ) + 900;
+
+  const auto view_only_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", uuid}, {"input_allowed", false}, {"expires_at", future_epoch}}.dump(),
+    headers
+  );
+  ASSERT_EQ(view_only_resp->status_code, "200 OK");
+  const auto view_only_json = json::parse(view_only_resp->content.string());
+  EXPECT_TRUE(view_only_json.at("status").get<bool>());
+  EXPECT_EQ(view_only_json.at("uuid").get<std::string>(), uuid);
+  EXPECT_FALSE(view_only_json.at("input_allowed").get<bool>());
+  EXPECT_EQ(view_only_json.at("expires_at").get<int64_t>(), future_epoch);
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+
+  const auto elevate_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", uuid}, {"input_allowed", true}}.dump(),
+    headers
+  );
+  ASSERT_EQ(elevate_resp->status_code, "200 OK");
+  const auto elevate_json = json::parse(elevate_resp->content.string());
+  EXPECT_TRUE(elevate_json.at("status").get<bool>());
+  EXPECT_TRUE(elevate_json.at("input_allowed").get<bool>());
+  EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
 }
