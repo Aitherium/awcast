@@ -1,0 +1,45 @@
+name: awcast CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  web-ui:
+    name: Web UI (Vitest + Vite DarkGlass Build)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout awcast
+        uses: actions/checkout@v4
+
+      - name: Verify GPL-3.0 LICENSE present
+        run: |
+          test -f LICENSE
+          grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install web dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run Web UI tests (Vitest)
+        run: npm test
+
+      - name: Build DarkGlass Web UI bundle
+        run: npm run build
+
+      - name: Upload awcast Web UI bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: awcast-web-ui
+          path: build/assets/web/
+          if-no-files-found: warn

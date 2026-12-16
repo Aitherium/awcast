@@ -185,6 +185,8 @@ namespace nvhttp {
     std::string uuid;  ///< Persistent Moonlight client UUID associated with the certificate.
     std::string cert;  ///< Certificate PEM string or path.
     bool enabled = true;  ///< Whether this persisted client entry may connect.
+    int64_t expires_at = 0;  ///< Optional UNIX epoch expiry (0 = never expires; awcast/awnboard TTL).
+    bool input_allowed = true;  ///< Whether guest input injection is allowed (awbac view vs control).
   };
 
   /**
@@ -291,6 +293,12 @@ namespace nvhttp {
       named_cert_node.put("cert"s, named_cert.cert);
       named_cert_node.put("uuid"s, named_cert.uuid);
       named_cert_node.put("enabled"s, named_cert.enabled);
+      if (named_cert.expires_at > 0) {
+        named_cert_node.put("expires_at"s, named_cert.expires_at);
+      }
+      if (!named_cert.input_allowed) {
+        named_cert_node.put("input_allowed"s, named_cert.input_allowed);
+      }
       named_cert_nodes.push_back(std::make_pair(""s, named_cert_node));
     }
     root.add_child("root.named_devices"s, named_cert_nodes);
@@ -350,7 +358,10 @@ namespace nvhttp {
         continue;
       }
 
-      if (matched || !named_cert.enabled) {
+      const auto now_epoch = std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+      ).count();
+      if (matched || !named_cert.enabled || (named_cert.expires_at > 0 && now_epoch >= named_cert.expires_at)) {
         return false;
       }
       matched = true;
@@ -427,6 +438,8 @@ namespace nvhttp {
         named_cert.cert = el.get_child("cert").get_value<std::string>();
         named_cert.uuid = el.get_child("uuid").get_value<std::string>();
         named_cert.enabled = el.get<bool>("enabled", true);
+        named_cert.expires_at = el.get<int64_t>("expires_at", 0);
+        named_cert.input_allowed = el.get<bool>("input_allowed", true);
         client.named_devices.emplace_back(named_cert);
       }
     }
@@ -1329,6 +1342,12 @@ namespace nvhttp {
       named_cert_node["name"] = named_cert.name;
       named_cert_node["uuid"] = named_cert.uuid;
       named_cert_node["enabled"] = named_cert.enabled;
+      if (named_cert.expires_at > 0) {
+        named_cert_node["expires_at"] = named_cert.expires_at;
+      }
+      if (!named_cert.input_allowed) {
+        named_cert_node["input_allowed"] = named_cert.input_allowed;
+      }
       named_cert_nodes.push_back(named_cert_node);
     }
 

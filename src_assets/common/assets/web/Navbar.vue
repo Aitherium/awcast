@@ -2,9 +2,9 @@
   <div>
     <nav class="navbar navbar-expand-lg navbar-sunshine">
       <div class="container-fluid">
-        <RouterLink class="navbar-brand d-flex align-items-center gap-2" to="/" title="AitherStream Host">
-          <img src="/images/logo-sunshine-45.png" height="36" alt="AitherStream Host">
-          <span class="fw-semibold" style="letter-spacing: 0.04em;">AitherStream</span>
+        <RouterLink class="navbar-brand d-flex align-items-center gap-2" to="/" title="awcast">
+          <img src="/images/logo-sunshine-45.png" height="36" alt="awcast">
+          <span class="fw-semibold" style="letter-spacing: 0.04em;">awcast</span>
         </RouterLink>
         <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navbarSupportedContent"
                 aria-controls="navbarSupportedContent" aria-expanded="false" aria-label="Toggle navigation">
