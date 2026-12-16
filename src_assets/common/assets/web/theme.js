@@ -7,7 +7,8 @@ export const getPreferredTheme = () => {
         return storedTheme
     }
 
-    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+    // AitherStream Host defaults to AitherOS DarkGlass dark theme
+    return 'dark'
 }
 
 // Define which themes are dark (for Bootstrap compatibility)

@@ -32,7 +32,8 @@ namespace nvenc {
     int quality_preset = 1;  ///< Quality preset.
 
     // Use optional preliminary pass for better motion vectors, bitrate distribution and stricter VBV(HRD), uses CUDA cores
-    nvenc_two_pass two_pass = nvenc_two_pass::quarter_resolution;  ///< Two pass.
+    // AitherStream: default disabled so NVENC never fights resident local AI/CUDA workloads
+    nvenc_two_pass two_pass = nvenc_two_pass::disabled;  ///< Two pass.
 
     // Percentage increase of VBV/HRD from the default single frame, allows low-latency variable bitrate
     int vbv_percentage_increase = 0;  ///< Vbv percentage increase.

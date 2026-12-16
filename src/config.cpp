@@ -709,14 +709,14 @@ namespace config {
    * @brief Default video configuration values used before file and CLI overrides.
    */
   video_t video {
-    28,  // qp
+    20,  // qp (AitherStream: crisp remote desktop text)
 
     0,  // hevc_mode
     0,  // av1_mode
     0,  // mpeg2_mode
     0,  // h263p_mode
 
-    2,  // min_threads
+    6,  // min_threads (AitherStream: AVX512/multi-core software fallback)
 
     0,  // max_stream_width
     0,  // max_stream_height
@@ -813,15 +813,15 @@ namespace config {
    * @brief Default stream configuration values used before file and CLI overrides.
    */
   stream_t stream {
-    10s,  // ping_timeout
+    30s,  // ping_timeout (AitherStream: survive Wi-Fi / AitherMesh roaming)
 
     APPS_JSON_PATH,
 
-    20,  // fecPercentage
+    10,  // fecPercentage (AitherStream: lower WireGuard 1280-MTU overhead)
 
     ENCRYPTION_MODE_NEVER,  // lan_encryption_mode
-    ENCRYPTION_MODE_OPPORTUNISTIC,  // wan_encryption_mode
-    0,  // packetsize
+    ENCRYPTION_MODE_NEVER,  // wan_encryption_mode (AitherMesh WireGuard encrypts transport)
+    1024,  // packetsize (AitherStream: Tailscale/WireGuard 1280-MTU safe)
     true,  // dscp_tagging
   };
 
