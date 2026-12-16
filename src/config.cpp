@@ -782,14 +782,14 @@ namespace config {
     {},  // output_name
 
     {
-      video_t::dd_t::config_option_e::disabled,  // configuration_option
+      video_t::dd_t::config_option_e::verify_only,  // configuration_option (awcast: auto-match client resolution)
       video_t::dd_t::resolution_option_e::automatic,  // resolution_option
       {},  // manual_resolution
       video_t::dd_t::refresh_rate_option_e::automatic,  // refresh_rate_option
       {},  // manual_refresh_rate
       video_t::dd_t::hdr_option_e::automatic,  // hdr_option
       3s,  // config_revert_delay
-      {},  // config_revert_on_disconnect
+      true,  // config_revert_on_disconnect (awcast: restore host resolution on disconnect)
       {},  // mode_remapping
       {}  // wa
     },  // display_device
