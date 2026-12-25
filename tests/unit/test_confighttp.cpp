@@ -346,6 +346,7 @@ protected:
     server->resource["^/portal-token-reset-test$"]["POST"] = confighttp::resetPortalToken;
     server->resource["^/api/apps$"]["POST"] = confighttp::saveApp;
     server->resource["^/api/clients/permissions$"]["POST"] = confighttp::updateClientPermissions;
+    server->resource["^/api/awcast/status$"]["GET"] = confighttp::getAwcastStatus;
     server->default_resource["GET"] = confighttp::getFallbackPage;
 
     // Start server
@@ -2334,4 +2335,35 @@ TEST_F(ConfigHttpTest, UpdateClientPermissionsEnforcesAuthAndTogglesLive) {
   EXPECT_TRUE(elevate_json.at("status").get<bool>());
   EXPECT_TRUE(elevate_json.at("input_allowed").get<bool>());
   EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+}
+
+TEST_F(ConfigHttpTest, AwcastStatusAndPinPermissionValidation) {
+  using json = nlohmann::json;
+
+  // /api/awcast/status requires authentication.
+  const auto unauth_resp = client->request("GET", "/api/awcast/status");
+  ASSERT_EQ(unauth_resp->status_code, "401 Unauthorized");
+
+  const auto headers = authenticated_json_headers();
+  const auto status_resp = client->request("GET", "/api/awcast/status", "", headers);
+  ASSERT_EQ(status_resp->status_code, "200 OK");
+  const auto status_json = json::parse(status_resp->content.string());
+  EXPECT_TRUE(status_json.at("status").get<bool>());
+  EXPECT_TRUE(status_json.contains("hostname"));
+  EXPECT_TRUE(status_json.at("mesh_ips").is_array());
+  EXPECT_TRUE(status_json.at("lan_ips").is_array());
+  EXPECT_TRUE(status_json.at("profile").is_object());
+  EXPECT_TRUE(status_json.at("profile").contains("aithermesh_mtu_safe"));
+  EXPECT_TRUE(status_json.at("profile").contains("ai_gpu_safe"));
+  EXPECT_TRUE(status_json.at("profile").contains("auto_resolution"));
+
+  // /pairing-test rejects invalid optional permission/TTL fields with 400 Bad Request.
+  for (const auto &bad_pin_body : std::array<std::string, 3> {
+         json {{"pairing_id", "0123456789abcdef0123456789abcdef"}, {"pin", "1234"}, {"name", "Guest"}, {"input_allowed", "no"}}.dump(),
+         json {{"pairing_id", "0123456789abcdef0123456789abcdef"}, {"pin", "1234"}, {"name", "Guest"}, {"ttl_seconds", -10}}.dump(),
+         json {{"pairing_id", "0123456789abcdef0123456789abcdef"}, {"pin", "1234"}, {"name", "Guest"}, {"expires_at", "soon"}}.dump(),
+       }) {
+    const auto bad_resp = client->request("POST", "/pairing-test", bad_pin_body, headers);
+    ASSERT_EQ(bad_resp->status_code, "400 Bad Request") << "body=" << bad_pin_body;
+  }
 }

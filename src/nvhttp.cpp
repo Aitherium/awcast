@@ -530,7 +530,12 @@ namespace nvhttp {
    * @param cert Certificate data or object used by the operation.
    * @return Persistent UUID for the added client, or an empty string when the certificate is invalid.
    */
-  std::string add_authorized_client(const std::string &name, std::string &&cert) {
+  std::string add_authorized_client(
+    const std::string &name,
+    std::string &&cert,
+    const bool input_allowed = true,
+    const int64_t expires_at = 0
+  ) {
     auto certificate = crypto::x509(cert);
     if (!certificate) {
       return {};
@@ -540,6 +545,8 @@ namespace nvhttp {
     named_cert.name = name;
     named_cert.cert = crypto::pem(certificate);
     named_cert.uuid = uuid_util::uuid_t::generate().string();
+    named_cert.input_allowed = input_allowed;
+    named_cert.expires_at = expires_at > 0 ? expires_at : 0;
     const auto uuid = named_cert.uuid;
 
     std::lock_guard lock {client_auth_mutex()};
@@ -991,8 +998,13 @@ namespace nvhttp {
     auto verify = crypto::verify256(crypto::x509(client.cert), secret, sign);
     bool paired = false;
     if (same_hash && verify) {
-      // The client is now successfully paired and will be authorized to connect
-      paired = !add_authorized_client(client.name, std::move(client.cert)).empty();
+      // The client is now successfully paired and will be authorized to connect with its exact role & TTL
+      paired = !add_authorized_client(
+        client.name,
+        std::move(client.cert),
+        client.input_allowed,
+        client.expires_at
+      ).empty();
     }
 
     tree.put("root.paired", paired ? 1 : 0);
@@ -1233,6 +1245,16 @@ namespace nvhttp {
   }
 
   bool pin(const std::string_view pairing_id, const std::string &pin, std::string name) {
+    return pin_with_permissions(pairing_id, pin, std::move(name), true, 0);
+  }
+
+  bool pin_with_permissions(
+    const std::string_view pairing_id,
+    const std::string &pin,
+    std::string name,
+    const bool input_allowed,
+    const int64_t expires_at
+  ) {
     if (!is_valid_pairing_id(pairing_id) || !is_valid_pairing_pin(pin) || !is_valid_pairing_name(name)) {
       return false;
     }
@@ -1255,6 +1277,8 @@ namespace nvhttp {
       getservercert(sess, tree, pin);
       if (!sess.failed) {
         sess.client.name = std::move(name);
+        sess.client.input_allowed = input_allowed;
+        sess.client.expires_at = expires_at > 0 ? expires_at : 0;
       }
 
       if (!write_pairing_response(sess, tree) || sess.failed) {
@@ -1405,6 +1429,11 @@ namespace nvhttp {
 
   nlohmann::json get_all_clients() {
     nlohmann::json named_cert_nodes = nlohmann::json::array();
+    const auto now_epoch = static_cast<int64_t>(
+      std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()
+      ).count()
+    );
     std::lock_guard lock {client_auth_mutex()};
     for (const auto &named_cert : client_root.named_devices) {
       nlohmann::json named_cert_node;
@@ -1412,6 +1441,10 @@ namespace nvhttp {
       named_cert_node["uuid"] = named_cert.uuid;
       named_cert_node["enabled"] = named_cert.enabled;
       named_cert_node["input_allowed"] = named_cert.input_allowed;
+      const bool expired = named_cert.expires_at > 0 && now_epoch >= named_cert.expires_at;
+      const int64_t remaining = (named_cert.expires_at > 0 && !expired) ? (named_cert.expires_at - now_epoch) : 0;
+      named_cert_node["expired"] = expired;
+      named_cert_node["remaining_seconds"] = remaining;
       if (named_cert.expires_at > 0) {
         named_cert_node["expires_at"] = named_cert.expires_at;
       }

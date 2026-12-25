@@ -4,6 +4,49 @@
     <h1 class="my-4">{{ $t('index.welcome') }}</h1>
     <p>{{ $t('index.description') }}</p>
 
+    <!-- awcast Quick Connect & Sovereign Host Status -->
+    <div class="card my-4" v-if="awcastStatus">
+      <div class="card-body">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+          <div>
+            <h2 class="h5 mb-1">awcast Sovereign Host &mdash; {{ awcastStatus.hostname }}</h2>
+            <div class="d-flex flex-wrap gap-2 small">
+              <span class="badge text-bg-info" v-if="awcastStatus.profile && awcastStatus.profile.aithermesh_mtu_safe">
+                WireGuard 1280-MTU ({{ awcastStatus.profile.packetsize }}B / {{ awcastStatus.profile.fec_percentage }}% FEC)
+              </span>
+              <span class="badge text-bg-success" v-if="awcastStatus.profile && awcastStatus.profile.ai_gpu_safe">
+                AI-GPU NVENC Safe
+              </span>
+              <span class="badge text-bg-secondary" v-if="awcastStatus.profile && awcastStatus.profile.auto_resolution">
+                Auto Resolution Match
+              </span>
+              <span class="badge text-bg-dark border border-secondary">
+                {{ awcastStatus.active_clients || 0 }} active / {{ awcastStatus.paired_count || 0 }} paired
+              </span>
+            </div>
+          </div>
+          <div class="d-flex flex-wrap gap-2">
+            <RouterLink class="btn btn-primary btn-sm" to="/pin">Pair &amp; Guest Passes</RouterLink>
+            <RouterLink class="btn btn-outline-secondary btn-sm" to="/apps">Apps &amp; Desktop</RouterLink>
+            <RouterLink class="btn btn-outline-secondary btn-sm" to="/config">Settings</RouterLink>
+          </div>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2 align-items-center" v-if="connectAddresses.length">
+          <span class="small text-muted">Connect from awbeam / Moonlight:</span>
+          <button
+            v-for="addr in connectAddresses"
+            :key="addr.ip"
+            type="button"
+            class="btn btn-outline-info btn-sm font-monospace"
+            @click="copyAddress(addr.ip)"
+          >
+            {{ addr.label }}: {{ addr.ip }} {{ copiedIp === addr.ip ? '(Copied)' : '' }}
+          </button>
+        </div>
+      </div>
+    </div>
+
     <!-- Fatal Errors Alert -->
     <div class="alert alert-danger my-4" v-if="fancyLogs.some(x => x.level === 'Fatal')">
       <div>
@@ -171,6 +214,8 @@
     },
     data() {
       return {
+        awcastStatus: null,
+        copiedIp: '',
         version: null,
         githubVersion: null,
         notifyPreReleases: false,
@@ -195,16 +240,46 @@
         this.gamepadDriver = config.gamepad_driver || '';
         this.version = new SunshineVersion(null, config.version);
         try {
+          const stResp = await fetch('./api/awcast/status');
+          if (stResp && stResp.ok) {
+            const stJson = await stResp.json();
+            if (stJson && stJson.status) {
+              this.awcastStatus = stJson;
+            }
+          }
+        } catch (e) {
+          // Older hosts or mocked test environments may not expose /api/awcast/status.
+        }
+        try {
           const response = await fetch('./api/permissions');
           this.permissions = (await response.json()).permissions || [];
         } catch (e) {
           console.error('Failed to fetch permission status:', e);
         }
         console.log("Version: ", this.version.version)
-        this.githubVersion = new SunshineVersion(await fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases/latest").then((r) => r.json()), null);
-        console.log("GitHub Version: ", this.githubVersion.version)
-        this.preReleaseVersion = new SunshineVersion((await fetch("https://api.github.com/repos/SunshineStream/Sunshine/releases").then((r) => r.json())).find(release => release.prerelease), null);
-        console.log("Pre-Release Version: ", this.preReleaseVersion.version)
+        try {
+          const latestResp = await fetch("https://api.github.com/repos/Aitherium/awcast/releases/latest");
+          if (latestResp && latestResp.ok !== false) {
+            const latestJson = await latestResp.json();
+            if (latestJson && latestJson.tag_name) {
+              this.githubVersion = new SunshineVersion(latestJson, null);
+            }
+          }
+        } catch (e) {
+          // Offline or no published release yet.
+        }
+        try {
+          const relResp = await fetch("https://api.github.com/repos/Aitherium/awcast/releases");
+          if (relResp && relResp.ok !== false) {
+            const relList = await relResp.json();
+            const pre = Array.isArray(relList) ? relList.find(release => release.prerelease) : null;
+            if (pre && pre.tag_name) {
+              this.preReleaseVersion = new SunshineVersion(pre, null);
+            }
+          }
+        } catch (e) {
+          // Offline or no prerelease yet.
+        }
 
         // Read the broker version on both platforms to identify development builds.
         if (this.platform === 'windows' || this.platform === 'macos') {
@@ -236,6 +311,18 @@
       this.loading = false;
     },
     computed: {
+      connectAddresses() {
+        const list = [];
+        if (this.awcastStatus) {
+          for (const ip of (this.awcastStatus.mesh_ips || [])) {
+            list.push({ label: 'Mesh', ip });
+          }
+          for (const ip of (this.awcastStatus.lan_ips || [])) {
+            list.push({ label: 'LAN', ip });
+          }
+        }
+        return list;
+      },
       /** Return required permissions that the current platform can check and has not granted. */
       missingPermissions() {
         return this.permissions.filter(permission => permission.required && permission.verifiable && permission.status !== 'granted');
@@ -408,6 +495,21 @@
       convertMarkdownToHtml(markdown) {
         if (!markdown) return '';
         return marked.parse(markdown);
+      },
+      async copyAddress(ip) {
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            await navigator.clipboard.writeText(ip);
+          }
+          this.copiedIp = ip;
+          window.setTimeout(() => {
+            if (this.copiedIp === ip) {
+              this.copiedIp = '';
+            }
+          }, 2000);
+        } catch (e) {
+          console.error('Failed to copy address:', e);
+        }
       }
     }
   }

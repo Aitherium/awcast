@@ -39,10 +39,15 @@
   #include "platform/windows/utf_utils.h"
 
   #include <Windows.h>
-#elif defined(__APPLE__)
-  #include "platform/macos/misc.h"
+#else
+  #include <arpa/inet.h>
+  #include <ifaddrs.h>
+  #include <netinet/in.h>
+  #if defined(__APPLE__)
+    #include "platform/macos/misc.h"
 
-  #include <CoreFoundation/CoreFoundation.h>
+    #include <CoreFoundation/CoreFoundation.h>
+  #endif
 #endif
 
 // local includes
@@ -1600,6 +1605,93 @@ namespace confighttp {
   }
 
   /**
+   * @brief Return live awcast host addresses, active stream state, and mesh/AI-GPU profile.
+   *
+   * @api_examples{/api/awcast/status|:| GET|:| null}
+   */
+  void getAwcastStatus(const resp_https_t &response, const req_https_t &request) {
+    if (!authenticate(response, request)) {
+      return;
+    }
+
+    print_req(request);
+
+    nlohmann::json mesh_ips = nlohmann::json::array();
+    nlohmann::json lan_ips = nlohmann::json::array();
+#ifndef _WIN32
+    struct ifaddrs *ifaddr = nullptr;
+    if (getifaddrs(&ifaddr) == 0 && ifaddr != nullptr) {
+      std::vector<std::string> seen_mesh;
+      std::vector<std::string> seen_lan;
+      for (auto *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+        if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET) {
+          continue;
+        }
+        const auto *sin = reinterpret_cast<const struct sockaddr_in *>(ifa->ifa_addr);
+        const uint32_t addr_host = ntohl(sin->sin_addr.s_addr);
+        const uint8_t b0 = static_cast<uint8_t>((addr_host >> 24) & 0xFF);
+        const uint8_t b1 = static_cast<uint8_t>((addr_host >> 16) & 0xFF);
+        if (b0 == 127 || (b0 == 169 && b1 == 254)) {
+          continue;
+        }
+        char buf[INET_ADDRSTRLEN] {};
+        if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) == nullptr) {
+          continue;
+        }
+        std::string ip_str {buf};
+        const bool is_mesh = (b0 == 100 && (b1 & 0xC0) == 64) || (b0 == 10 && b1 == 77);
+        auto &bucket = is_mesh ? seen_mesh : seen_lan;
+        if (std::ranges::find(bucket, ip_str) == bucket.end()) {
+          bucket.push_back(std::move(ip_str));
+        }
+      }
+      freeifaddrs(ifaddr);
+      for (const auto &ip : seen_mesh) {
+        mesh_ips.push_back(ip);
+      }
+      for (const auto &ip : seen_lan) {
+        lan_ips.push_back(ip);
+      }
+    }
+#endif
+
+    const auto clients = nvhttp::get_all_clients();
+    std::size_t active_clients = 0;
+    std::size_t view_only_clients = 0;
+    for (const auto &c : clients) {
+      const bool enabled = c.value("enabled", true);
+      const bool expired = c.value("expired", false);
+      if (enabled && !expired) {
+        ++active_clients;
+      }
+      if (!c.value("input_allowed", true)) {
+        ++view_only_clients;
+      }
+    }
+
+    nlohmann::json output_tree;
+    output_tree["status"] = true;
+    output_tree["hostname"] = config::nvhttp.sunshine_name;
+    output_tree["stream_port"] = config::sunshine.port;
+    output_tree["webui_port"] = net::map_port(confighttp::PORT_HTTPS);
+    output_tree["mesh_ips"] = mesh_ips;
+    output_tree["lan_ips"] = lan_ips;
+    output_tree["paired_count"] = clients.size();
+    output_tree["active_clients"] = active_clients;
+    output_tree["view_only_clients"] = view_only_clients;
+    output_tree["streaming"] = rtsp_stream::session_count() > 0;
+    output_tree["running_app_id"] = proc::proc.running();
+    output_tree["profile"] = {
+      {"aithermesh_mtu_safe", config::stream.packetsize <= 1024},
+      {"packetsize", config::stream.packetsize},
+      {"fec_percentage", config::stream.fec_percentage},
+      {"ai_gpu_safe", config::video.nv.two_pass == nvenc::nvenc_two_pass::disabled},
+      {"auto_resolution", config::video.dd.resolution_option == config::video_t::dd_t::resolution_option_e::automatic},
+    };
+    send_response(response, output_tree);
+  }
+
+  /**
    * @brief Unpair a client.
    * @param response The HTTP response object.
    * @param request The HTTP request object.
@@ -2130,7 +2222,70 @@ namespace confighttp {
         return;
       }
 
-      output_tree["status"] = nvhttp::pin(pairing_id, pin, name);
+      bool input_allowed = true;
+      if (input_tree.contains("input_allowed") && !input_tree["input_allowed"].is_null()) {
+        if (!input_tree["input_allowed"].is_boolean()) {
+          bad_request(response, "Invalid 'input_allowed'");
+          return;
+        }
+        input_allowed = input_tree["input_allowed"].get<bool>();
+      }
+
+      int64_t expires_at = 0;
+      if (input_tree.contains("expires_at") && !input_tree["expires_at"].is_null()) {
+        if (input_tree["expires_at"].is_number_unsigned()) {
+          const auto uval = input_tree["expires_at"].get<uint64_t>();
+          if (uval > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+            bad_request(response, "Invalid 'expires_at'");
+            return;
+          }
+          expires_at = static_cast<int64_t>(uval);
+        } else if (input_tree["expires_at"].is_number_integer()) {
+          const auto ival = input_tree["expires_at"].get<int64_t>();
+          if (ival < 0) {
+            bad_request(response, "Invalid 'expires_at'");
+            return;
+          }
+          expires_at = ival;
+        } else {
+          bad_request(response, "Invalid 'expires_at'");
+          return;
+        }
+      } else if (input_tree.contains("ttl_seconds") && !input_tree["ttl_seconds"].is_null()) {
+        int64_t ttl_seconds = 0;
+        if (input_tree["ttl_seconds"].is_number_unsigned()) {
+          const auto uval = input_tree["ttl_seconds"].get<uint64_t>();
+          if (uval > static_cast<uint64_t>(315360000ULL)) {
+            bad_request(response, "Invalid 'ttl_seconds'");
+            return;
+          }
+          ttl_seconds = static_cast<int64_t>(uval);
+        } else if (input_tree["ttl_seconds"].is_number_integer()) {
+          const auto ival = input_tree["ttl_seconds"].get<int64_t>();
+          if (ival < 0 || ival > 315360000LL) {
+            bad_request(response, "Invalid 'ttl_seconds'");
+            return;
+          }
+          ttl_seconds = ival;
+        } else {
+          bad_request(response, "Invalid 'ttl_seconds'");
+          return;
+        }
+        if (ttl_seconds > 0) {
+          const auto now_epoch = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::system_clock::now().time_since_epoch()
+            ).count()
+          );
+          expires_at = now_epoch + ttl_seconds;
+        }
+      }
+
+      output_tree["status"] = nvhttp::pin_with_permissions(pairing_id, pin, name, input_allowed, expires_at);
+      output_tree["input_allowed"] = input_allowed;
+      if (expires_at > 0) {
+        output_tree["expires_at"] = expires_at;
+      }
       send_response(response, output_tree);
     } catch (std::exception &e) {
       BOOST_LOG(warning) << "SavePin: "sv << e.what();
@@ -2704,6 +2859,7 @@ namespace confighttp {
     server.resource["^/api/clients/unpair-all$"]["POST"] = unpairAll;
     server.resource["^/api/clients/update$"]["POST"] = updateClient;
     server.resource["^/api/clients/permissions$"]["POST"] = updateClientPermissions;
+    server.resource["^/api/awcast/status$"]["GET"] = getAwcastStatus;
     server.resource["^/api/config$"]["GET"] = getConfig;
     server.resource["^/api/config$"]["POST"] = saveConfig;
     server.resource["^/api/configLocale$"]["GET"] = getLocale;

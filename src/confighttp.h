@@ -209,6 +209,14 @@ namespace confighttp {
    */
   void updateClientPermissions(const resp_https_t &response, const req_https_t &request);
 
+  /**
+   * @brief Return live awcast host connection addresses, pairing summary, and AI-GPU/mesh profile.
+   *
+   * @param response HTTPS response receiving the JSON status object.
+   * @param request Authenticated HTTPS request.
+   */
+  void getAwcastStatus(const resp_https_t &response, const req_https_t &request);
+
 #ifdef SUNSHINE_TESTS
   /**
    * @brief Replace native permission statuses for deterministic HTTP tests.
