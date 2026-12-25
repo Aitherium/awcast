@@ -29,14 +29,34 @@ async function mountHome(platform, { developmentVersion = true, licensed = true,
     if (url === './api/virtual-input/license') {
       return { json: async () => ({ licensed, service_available: serviceAvailable }) }
     }
+    if (url === './api/awcast/status') {
+      return {
+        ok: true,
+        json: async () => ({
+          status: true,
+          hostname: 'awcast-host',
+          mesh_ips: ['100.64.0.8'],
+          lan_ips: ['192.168.1.50'],
+          paired_count: 2,
+          active_clients: 2,
+          profile: {
+            aithermesh_mtu_safe: true,
+            packetsize: 1024,
+            fec_percentage: 10,
+            ai_gpu_safe: true,
+            auto_resolution: true,
+          },
+        }),
+      }
+    }
     if (url === './api/logs') {
       return { text: async () => '' }
     }
-    if (url === 'https://api.github.com/repos/SunshineStream/Sunshine/releases/latest') {
-      return { json: async () => ({ tag_name: 'v2026.927.1200' }) }
+    if (url === 'https://api.github.com/repos/Aitherium/awcast/releases/latest') {
+      return { ok: true, json: async () => ({ tag_name: 'v2026.927.1200' }) }
     }
-    if (url === 'https://api.github.com/repos/SunshineStream/Sunshine/releases') {
-      return { json: async () => [{ tag_name: 'v2026.927.1200', prerelease: true }] }
+    if (url === 'https://api.github.com/repos/Aitherium/awcast/releases') {
+      return { ok: true, json: async () => [{ tag_name: 'v2026.927.1200', prerelease: true }] }
     }
     throw new Error(`Unexpected fetch: ${url}`)
   }))
@@ -111,6 +131,17 @@ describe('development broker home notice', () => {
     const wrapper = await mountHome('macos', { gamepadDriver: 'none' })
 
     expect(wrapper.find('.alert.my-4').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders the awcast Quick Connect & Sovereign Host card with mesh/LAN addresses', async () => {
+    const wrapper = await mountHome('linux')
+
+    expect(wrapper.text()).toContain('awcast Sovereign Host')
+    expect(wrapper.text()).toContain('Mesh: 100.64.0.8')
+    expect(wrapper.text()).toContain('LAN: 192.168.1.50')
+    expect(wrapper.text()).toContain('WireGuard 1280-MTU')
+    expect(wrapper.text()).toContain('AI-GPU NVENC Safe')
     wrapper.unmount()
   })
 })

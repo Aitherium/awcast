@@ -239,12 +239,18 @@ TEST_F(ClientAuthorizationTest, ClientPermissionsPersistAndTrackActiveClient) {
   ASSERT_EQ(clients.size(), 1U);
   EXPECT_TRUE(clients.at(0).at("input_allowed").get<bool>());
   EXPECT_EQ(clients.at(0).at("expires_at").get<int64_t>(), future_epoch);
+  EXPECT_FALSE(clients.at(0).at("expired").get<bool>());
+  EXPECT_GT(clients.at(0).at("remaining_seconds").get<int64_t>(), 0);
 
   // Expired TTL fails closed for both TLS authorization and input injection.
   ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {1}));
   EXPECT_FALSE(nvhttp::test_support::authorize_client_certificate(credentials.x509));
   EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
   EXPECT_FALSE(nvhttp::is_client_input_allowed(credentials.x509));
+  const auto expired_clients = nvhttp::get_all_clients();
+  ASSERT_EQ(expired_clients.size(), 1U);
+  EXPECT_TRUE(expired_clients.at(0).at("expired").get<bool>());
+  EXPECT_EQ(expired_clients.at(0).at("remaining_seconds").get<int64_t>(), 0);
 
   // Clearing expiry restores access, and unpairing active client fails closed.
   ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {0}));

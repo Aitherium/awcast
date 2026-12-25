@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: awcast-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   web-ui:
     name: Web UI (Vitest + Vite DarkGlass Build)
@@ -26,7 +30,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Install web dependencies
         run: npm ci --ignore-scripts
@@ -42,4 +46,59 @@ jobs:
         with:
           name: awcast-web-ui
           path: build/assets/web/
+          if-no-files-found: warn
+
+  cpp-linux:
+    name: Linux C++ Build & Unit Tests (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout awcast (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          df -h
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdrm-dev \
+            libgl-dev \
+            libwayland-dev \
+            libx11-xcb-dev \
+            libxcb-dri3-dev \
+            libxfixes-dev \
+            libxtst-dev
+
+      - name: Build awcast & C++ test suite
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+          BUILD_VERSION: 0.1.0-awcast
+          COMMIT: ${{ github.sha }}
+        run: |
+          chmod +x ./scripts/linux_build.sh
+          ./scripts/linux_build.sh \
+            --publisher-name="Aitherium" \
+            --publisher-website="https://github.com/Aitherium/awcast" \
+            --publisher-issue-url="https://github.com/Aitherium/awcast/issues" \
+            --skip-cuda \
+            --skip-cleanup \
+            --skip-package
+
+      - name: Run awcast C++ unit tests
+        working-directory: build/tests
+        run: |
+          ./test_sunshine --gtest_color=yes --gtest_filter="ClientAuthorizationTest.*:ConfigHttpTest.*:InputTest.*"
+
+      - name: Upload Linux binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: awcast-linux-x86_64
+          path: |
+            build/sunshine
+            build/assets/web/
           if-no-files-found: warn

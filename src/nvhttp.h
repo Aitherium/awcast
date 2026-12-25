@@ -137,6 +137,8 @@ namespace nvhttp {
       std::string uniqueID = {};  ///< Client-provided pairing-session identifier.
       std::string cert = {};  ///< Client certificate bytes exchanged during pairing.
       std::string name = {};  ///< Client name recorded after successful pairing.
+      bool input_allowed = true;  ///< Whether guest input injection is allowed when pairing completes.
+      int64_t expires_at = 0;  ///< Optional UNIX epoch expiry (0 = permanent) assigned at pairing completion.
     } client;  ///< Client object or client certificate data owned by this state..
 
     std::unique_ptr<crypto::aes_t> cipher_key = {};  ///< Cipher key.
@@ -336,6 +338,23 @@ namespace nvhttp {
    * @examples_end
    */
   bool pin(std::string_view pairing_id, const std::string &pin, std::string name);
+
+  /**
+   * @brief Apply the user supplied PIN with explicit input permissions and optional guest expiry TTL.
+   * @param pairing_id Unguessable identifier of the pairing request to approve.
+   * @param pin The user supplied 4-digit PIN.
+   * @param name Friendly client name.
+   * @param input_allowed Whether remote keyboard/mouse/gamepad/touch input is permitted from packet #1.
+   * @param expires_at Optional UNIX epoch expiry in seconds (`0` = permanent).
+   * @return `true` if Moonlight completes the pairing handshake, `false` otherwise.
+   */
+  bool pin_with_permissions(
+    std::string_view pairing_id,
+    const std::string &pin,
+    std::string name,
+    bool input_allowed,
+    int64_t expires_at
+  );
 
   /**
    * @brief Remove single client.
