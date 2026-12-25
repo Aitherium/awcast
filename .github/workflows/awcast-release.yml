@@ -1,0 +1,149 @@
+name: awcast Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0-awcast)"
+        required: true
+        type: string
+      source_run_id:
+        description: "Verified awcast-ci.yml workflow run ID to promote artifacts from (leave blank for latest green master run)"
+        required: false
+        default: ""
+        type: string
+      target_sha:
+        description: "Target commit SHA for the release tag (defaults to current master HEAD)"
+        required: false
+        default: ""
+        type: string
+      prerelease:
+        description: "Mark as prerelease"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish-release:
+    name: Package & Publish awcast Release
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout awcast
+        uses: actions/checkout@v4
+
+      - name: Resolve verified CI run and target SHA
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT_RUN_ID: ${{ inputs.source_run_id }}
+          INPUT_TARGET_SHA: ${{ inputs.target_sha }}
+        run: |
+          set -euo pipefail
+          RUN_ID="${INPUT_RUN_ID}"
+          if [ -z "${RUN_ID}" ]; then
+            RUN_ID="$(gh run list --repo "${GITHUB_REPOSITORY}" --workflow awcast-ci.yml --branch master --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+          fi
+          if [ -z "${RUN_ID}" ]; then
+            echo "No successful awcast-ci.yml run found. Run awcast CI first or provide source_run_id." >&2
+            exit 1
+          fi
+          TARGET_SHA="${INPUT_TARGET_SHA:-${GITHUB_SHA}}"
+          echo "run_id=${RUN_ID}" >> "${GITHUB_OUTPUT}"
+          echo "target_sha=${TARGET_SHA}" >> "${GITHUB_OUTPUT}"
+          echo "Promoting verified CI run ${RUN_ID} for tag ${{ inputs.tag }} at ${TARGET_SHA}"
+
+      - name: Download verified CI artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          rm -rf dist-raw dist-release
+          mkdir -p dist-raw dist-release
+          gh run download "${{ steps.resolve.outputs.run_id }}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name awcast-linux-x86_64 \
+            --dir dist-raw/linux
+          gh run download "${{ steps.resolve.outputs.run_id }}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --name awcast-web-ui \
+            --dir dist-raw/web-ui
+          chmod +x dist-raw/linux/sunshine
+          test -x dist-raw/linux/sunshine
+          test -f dist-raw/web-ui/index.html
+
+      - name: Package release tarballs and SHA-256 checksums
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          cp LICENSE dist-raw/linux/LICENSE
+          cp LICENSE dist-raw/web-ui/LICENSE
+          tar -C dist-raw/linux -czf "dist-release/awcast-${TAG}-ubuntu24.04-x86_64.tar.gz" sunshine assets LICENSE
+          tar -C dist-raw/web-ui -czf "dist-release/awcast-${TAG}-web-ui.tar.gz" .
+          (
+            cd dist-release
+            sha256sum "awcast-${TAG}-ubuntu24.04-x86_64.tar.gz" "awcast-${TAG}-web-ui.tar.gz" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          TARGET_SHA: ${{ steps.resolve.outputs.target_sha }}
+          RUN_ID: ${{ steps.resolve.outputs.run_id }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          cat > dist-release/RELEASE_NOTES.md <<EOF
+          \`awcast\` ${TAG} — GPL-3.0 fork of Sunshine built for everyday remote desktop, screen sharing, and AitherMesh / WireGuard links with zero subscriptions.
+
+          ### Highlights
+          - **Zero-race View-Only + Guest TTL pairing (\`POST /api/pin\`)**: Pair guests with \`input_allowed: false\` and \`ttl_seconds\` / \`expires_at\` applied atomically during the Moonlight handshake (\`nvhttp::pin_with_permissions\`), enforced directly in C++ at the host packet boundary.
+          - **Live Access Control UI (\`/pin\`)**: Flip any paired device between **View-Only** and **Full Control**, set or clear guest TTL passes (\`15m\`, \`1h\`, permanent), pause, or revoke with zero reconnect.
+          - **Sovereign Host Quick-Connect (\`/\`, \`GET /api/awcast/status\`)**: One-click copyable AitherMesh (\`100.64.0.0/10\`, \`10.77.0.0/16\`) and LAN IPv4 addresses, active client counts, and live WireGuard 1280-MTU / AI-GPU safety posture badges.
+          - **AitherMesh & AI-GPU defaults out of the box**: \`packetsize = 1024\`, \`fec_percentage = 10\`, \`ping_timeout = 30s\`, \`nvenc_two_pass = disabled\`, \`qp = 20\`, and automatic client resolution matching with revert-on-disconnect.
+
+          ### Build Provenance
+          - Commit: \`${TARGET_SHA}\`
+          - Verified CI run: https://github.com/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}
+          - License: GNU General Public License v3.0 (GPL-3.0)
+
+          ### Assets
+          - \`awcast-${TAG}-ubuntu24.04-x86_64.tar.gz\` — \`sunshine\` (\`awcast\`) binary + \`assets/web/\` + \`LICENSE\` built on Ubuntu 24.04 x86_64.
+          - \`awcast-${TAG}-web-ui.tar.gz\` — prebuilt DarkGlass Web UI static bundle + \`LICENSE\`.
+          - \`SHA256SUMS.txt\` — SHA-256 checksums for all release archives.
+          EOF
+
+          EXTRA_ARGS=()
+          if [ "${PRERELEASE}" = "true" ]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+
+          if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "awcast ${TAG}" \
+              --notes-file dist-release/RELEASE_NOTES.md \
+              "${EXTRA_ARGS[@]}"
+            gh release upload "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --clobber \
+              "dist-release/awcast-${TAG}-ubuntu24.04-x86_64.tar.gz" \
+              "dist-release/awcast-${TAG}-web-ui.tar.gz" \
+              dist-release/SHA256SUMS.txt
+          else
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --target "${TARGET_SHA}" \
+              --title "awcast ${TAG} — View-Only + Guest TTL Pairing, Live Access Control & Sovereign Quick-Connect" \
+              --notes-file dist-release/RELEASE_NOTES.md \
+              "${EXTRA_ARGS[@]}" \
+              "dist-release/awcast-${TAG}-ubuntu24.04-x86_64.tar.gz" \
+              "dist-release/awcast-${TAG}-web-ui.tar.gz" \
+              dist-release/SHA256SUMS.txt
+          fi
