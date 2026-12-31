@@ -42,6 +42,7 @@
 #else
   #include <arpa/inet.h>
   #include <ifaddrs.h>
+  #include <net/if.h>
   #include <netinet/in.h>
   #if defined(__APPLE__)
     #include "platform/macos/misc.h"
@@ -1564,6 +1565,36 @@ namespace confighttp {
           bad_request(response, "Invalid 'expires_at'");
           return;
         }
+      } else if (input_tree.contains("ttl_seconds") && !input_tree["ttl_seconds"].is_null()) {
+        int64_t ttl_seconds = 0;
+        if (input_tree["ttl_seconds"].is_number_unsigned()) {
+          const auto uval = input_tree["ttl_seconds"].get<uint64_t>();
+          if (uval > static_cast<uint64_t>(315360000ULL)) {
+            bad_request(response, "Invalid 'ttl_seconds'");
+            return;
+          }
+          ttl_seconds = static_cast<int64_t>(uval);
+        } else if (input_tree["ttl_seconds"].is_number_integer()) {
+          const auto ival = input_tree["ttl_seconds"].get<int64_t>();
+          if (ival < 0 || ival > 315360000LL) {
+            bad_request(response, "Invalid 'ttl_seconds'");
+            return;
+          }
+          ttl_seconds = ival;
+        } else {
+          bad_request(response, "Invalid 'ttl_seconds'");
+          return;
+        }
+        if (ttl_seconds > 0) {
+          const auto now_epoch = static_cast<int64_t>(
+            std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::system_clock::now().time_since_epoch()
+            ).count()
+          );
+          expires_at = now_epoch + ttl_seconds;
+        } else {
+          expires_at = 0;
+        }
       }
 
       const bool updated = nvhttp::set_client_permissions(uuid, input_allowed, expires_at);
@@ -1627,11 +1658,14 @@ namespace confighttp {
         if (ifa->ifa_addr == nullptr || ifa->ifa_addr->sa_family != AF_INET) {
           continue;
         }
+        if ((ifa->ifa_flags & IFF_UP) == 0 || (ifa->ifa_flags & IFF_LOOPBACK) != 0) {
+          continue;
+        }
         const auto *sin = reinterpret_cast<const struct sockaddr_in *>(ifa->ifa_addr);
         const uint32_t addr_host = ntohl(sin->sin_addr.s_addr);
         const uint8_t b0 = static_cast<uint8_t>((addr_host >> 24) & 0xFF);
         const uint8_t b1 = static_cast<uint8_t>((addr_host >> 16) & 0xFF);
-        if (b0 == 127 || (b0 == 169 && b1 == 254)) {
+        if (b0 == 0 || b0 == 127 || (b0 == 169 && b1 == 254)) {
           continue;
         }
         char buf[INET_ADDRSTRLEN] {};

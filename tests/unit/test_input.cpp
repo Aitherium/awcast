@@ -1166,3 +1166,55 @@ TEST_F(InputGamepadSessionTest, DropsRemoteInputPacketsWhenActiveClientIsViewOnl
   EXPECT_EQ(dispatch_count, 0U);
   EXPECT_EQ(input::testing::queued_input_packet_count(session), 0U);
 }
+
+TEST_F(InputGamepadSessionTest, ViewOnlyPeerDoesNotBlockActiveFullControlSessionInput) {
+  config::input.keyboard = true;
+  config::input.key_repeat_delay = std::chrono::milliseconds {0};
+
+  const bool original_fresh_state = config::sunshine.flags[config::flag::FRESH_STATE];
+  config::sunshine.flags[config::flag::FRESH_STATE] = true;
+  nvhttp::test_support::reset_client_state();
+  auto cleanup = util::fail_guard([&]() {
+    input::testing::set_input_packet_hook({});
+    input::testing::set_input_task_sink({});
+    input::testing::reset_keyboard_state();
+    input::testing::release_held_mouse_buttons();
+    nvhttp::test_support::reset_client_state();
+    config::sunshine.flags[config::flag::FRESH_STATE] = original_fresh_state;
+  });
+
+  const auto owner_creds = crypto::gen_creds("Sunshine Owner Client", 2048);
+  const auto guest_creds = crypto::gen_creds("Sunshine View-Only Peer", 2048);
+  const auto owner_uuid = nvhttp::test_support::add_client("owner", owner_creds.x509, true);
+  const auto guest_uuid = nvhttp::test_support::add_client("guest", guest_creds.x509, true);
+  ASSERT_FALSE(owner_uuid.empty());
+  ASSERT_FALSE(guest_uuid.empty());
+  ASSERT_TRUE(nvhttp::set_client_permissions(owner_uuid, true));
+  ASSERT_TRUE(nvhttp::set_client_permissions(guest_uuid, false));
+
+  auto owner_session = input::alloc(std::make_shared<safe::mail_raw_t>(), owner_creds.x509);
+  ASSERT_NE(owner_session, nullptr);
+
+  // Another paired view-only client polls HTTPS (/serverinfo), changing global active cert.
+  nvhttp::test_support::set_active_client_certificate(guest_creds.x509);
+  ASSERT_FALSE(nvhttp::is_active_client_input_allowed());
+  ASSERT_TRUE(nvhttp::is_client_input_allowed(owner_creds.x509));
+
+  std::size_t dispatch_count = 0;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {});
+  input::testing::set_input_packet_hook([&dispatch_count](std::uint32_t) {
+    ++dispatch_count;
+  });
+
+  NV_KEYBOARD_PACKET key_pkt {};
+  key_pkt.keyCode = 0x41;
+  key_pkt.header.size = util::endian::big<std::uint32_t>(sizeof(key_pkt) - sizeof(key_pkt.header.size));
+  key_pkt.header.magic = util::endian::little(KEY_DOWN_EVENT_MAGIC);
+  std::vector<std::uint8_t> bytes(sizeof(key_pkt));
+  std::memcpy(bytes.data(), &key_pkt, sizeof(key_pkt));
+
+  input::passthrough(owner_session, std::move(bytes));
+  EXPECT_EQ(input::testing::queued_input_packet_count(owner_session), 1U);
+  input::testing::process_queued_messages(owner_session);
+  EXPECT_EQ(dispatch_count, 1U);
+}

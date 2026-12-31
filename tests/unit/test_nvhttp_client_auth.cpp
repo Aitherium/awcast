@@ -252,7 +252,10 @@ TEST_F(ClientAuthorizationTest, ClientPermissionsPersistAndTrackActiveClient) {
   EXPECT_TRUE(expired_clients.at(0).at("expired").get<bool>());
   EXPECT_EQ(expired_clients.at(0).at("remaining_seconds").get<int64_t>(), 0);
 
-  // Clearing expiry restores access, and unpairing active client fails closed.
+  // Negative expiry clamps to 0 (permanent), and unpairing active client fails closed.
+  ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {-42}));
+  EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+  EXPECT_FALSE(nvhttp::get_all_clients().at(0).contains("expires_at"));
   ASSERT_TRUE(nvhttp::set_client_permissions(uuid, true, int64_t {0}));
   EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
   ASSERT_TRUE(nvhttp::unpair_client(uuid));

@@ -2335,6 +2335,37 @@ TEST_F(ConfigHttpTest, UpdateClientPermissionsEnforcesAuthAndTogglesLive) {
   EXPECT_TRUE(elevate_json.at("status").get<bool>());
   EXPECT_TRUE(elevate_json.at("input_allowed").get<bool>());
   EXPECT_TRUE(nvhttp::is_active_client_input_allowed());
+
+  // Server-side ttl_seconds computes expiry on the host clock and validates bounds.
+  const auto ttl_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", uuid}, {"input_allowed", false}, {"ttl_seconds", 900}}.dump(),
+    headers
+  );
+  ASSERT_EQ(ttl_resp->status_code, "200 OK");
+  const auto ttl_json = json::parse(ttl_resp->content.string());
+  EXPECT_TRUE(ttl_json.at("status").get<bool>());
+  EXPECT_GT(ttl_json.at("expires_at").get<int64_t>(), 0);
+  EXPECT_FALSE(nvhttp::is_active_client_input_allowed());
+
+  const auto clear_ttl_resp = client->request(
+    "POST",
+    "/api/clients/permissions",
+    json {{"uuid", uuid}, {"input_allowed", true}, {"ttl_seconds", 0}}.dump(),
+    headers
+  );
+  ASSERT_EQ(clear_ttl_resp->status_code, "200 OK");
+  EXPECT_EQ(json::parse(clear_ttl_resp->content.string()).at("expires_at").get<int64_t>(), 0);
+
+  for (const auto &bad_ttl : std::array<std::string, 3> {
+         json {{"uuid", uuid}, {"input_allowed", true}, {"ttl_seconds", -1}}.dump(),
+         json {{"uuid", uuid}, {"input_allowed", true}, {"ttl_seconds", 400000000}}.dump(),
+         json {{"uuid", uuid}, {"input_allowed", true}, {"ttl_seconds", "15m"}}.dump(),
+       }) {
+    const auto bad_ttl_resp = client->request("POST", "/api/clients/permissions", bad_ttl, headers);
+    ASSERT_EQ(bad_ttl_resp->status_code, "400 Bad Request") << "body=" << bad_ttl;
+  }
 }
 
 TEST_F(ConfigHttpTest, AwcastStatusAndPinPermissionValidation) {

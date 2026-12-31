@@ -1992,7 +1992,7 @@ namespace nvhttp {
       if (named_cert.uuid == uuid) {
         named_cert.input_allowed = input_allowed;
         if (expires_at.has_value()) {
-          named_cert.expires_at = *expires_at;
+          named_cert.expires_at = *expires_at > 0 ? *expires_at : 0;
         }
         rebuild_client_cert_chain();
         sync_active_client_permissions_locked();
