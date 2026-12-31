@@ -372,20 +372,25 @@
           payload.ttl_seconds = this.pairTtlSeconds;
         }
 
-        const response = await apiFetch('./api/pin', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(payload),
-        });
-        const result = await response.json();
-        if (result.status === true) {
-          const roleLabel = this.pairInputAllowed ? 'Full Control' : 'View-Only';
-          this.status = {type: 'success', message: `${this.i18n.t('pin.pair_success')} (${roleLabel})`};
-          this.pin = '';
-          this.name = '';
-        } else {
+        try {
+          const response = await apiFetch('./api/pin', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(payload),
+          });
+          const result = response.ok ? await response.json() : {status: false};
+          if (result.status === true) {
+            const roleLabel = this.pairInputAllowed ? 'Full Control' : 'View-Only';
+            this.status = {type: 'success', message: `${this.i18n.t('pin.pair_success')} (${roleLabel})`};
+            this.pin = '';
+            this.name = '';
+          } else {
+            this.status = {type: 'danger', message: this.i18n.t('pin.pair_failure')};
+          }
+        } catch (error) {
+          console.error('Failed to submit PIN pairing', error);
           this.status = {type: 'danger', message: this.i18n.t('pin.pair_failure')};
         }
         await Promise.all([this.loadPendingPairings(), this.loadClients()]);
@@ -396,17 +401,22 @@
           return;
         }
 
-        const response = await apiFetch('./api/pin', {
-          method: 'DELETE',
-          headers: {
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({pairing_id: this.selectedPairingId}),
-        });
-        const result = await response.json();
-        this.status = result.status === true
-          ? {type: 'success', message: this.i18n.t('pin.cancel_success')}
-          : {type: 'danger', message: this.i18n.t('pin.cancel_failure')};
+        try {
+          const response = await apiFetch('./api/pin', {
+            method: 'DELETE',
+            headers: {
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({pairing_id: this.selectedPairingId}),
+          });
+          const result = response.ok ? await response.json() : {status: false};
+          this.status = result.status === true
+            ? {type: 'success', message: this.i18n.t('pin.cancel_success')}
+            : {type: 'danger', message: this.i18n.t('pin.cancel_failure')};
+        } catch (error) {
+          console.error('Failed to cancel pairing', error);
+          this.status = {type: 'danger', message: this.i18n.t('pin.cancel_failure')};
+        }
         await this.loadPendingPairings();
       },
 
@@ -423,7 +433,7 @@
               input_allowed: nextAllowed,
             }),
           });
-          const result = await response.json();
+          const result = response.ok ? await response.json() : {status: false};
           if (result.status === true) {
             this.clientNotice = {
               type: 'success',
@@ -433,13 +443,15 @@
             this.clientNotice = {type: 'danger', message: 'Failed to update client permissions.'};
           }
           await this.loadClients();
+        } catch (error) {
+          console.error('Failed to update client permissions', error);
+          this.clientNotice = {type: 'danger', message: 'Failed to update client permissions.'};
         } finally {
           this.busyUuid = '';
         }
       },
 
       async setClientTtl(client, ttlSeconds) {
-        const expiresAt = ttlSeconds > 0 ? Math.floor(Date.now() / 1000) + ttlSeconds : 0;
         this.busyUuid = client.uuid;
         this.clientNotice = null;
         try {
@@ -449,10 +461,10 @@
             body: JSON.stringify({
               uuid: client.uuid,
               input_allowed: client.input_allowed,
-              expires_at: expiresAt,
+              ttl_seconds: ttlSeconds,
             }),
           });
-          const result = await response.json();
+          const result = response.ok ? await response.json() : {status: false};
           if (result.status === true) {
             this.clientNotice = {
               type: 'success',
@@ -460,8 +472,13 @@
                 ? `${client.name || 'Device'} guest pass set to ${Math.round(ttlSeconds / 60)}m.`
                 : `${client.name || 'Device'} set to permanent access.`,
             };
+          } else {
+            this.clientNotice = {type: 'danger', message: 'Failed to update guest pass timer.'};
           }
           await this.loadClients();
+        } catch (error) {
+          console.error('Failed to update guest pass timer', error);
+          this.clientNotice = {type: 'danger', message: 'Failed to update guest pass timer.'};
         } finally {
           this.busyUuid = '';
         }
@@ -469,13 +486,21 @@
 
       async toggleClientEnabled(client) {
         this.busyUuid = client.uuid;
+        this.clientNotice = null;
         try {
-          await apiFetch('./api/clients/update', {
+          const response = await apiFetch('./api/clients/update', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({uuid: client.uuid, enabled: !client.enabled}),
           });
+          const result = response.ok ? await response.json() : {status: false};
+          if (result.status !== true) {
+            this.clientNotice = {type: 'danger', message: 'Failed to update client state.'};
+          }
           await this.loadClients();
+        } catch (error) {
+          console.error('Failed to update client state', error);
+          this.clientNotice = {type: 'danger', message: 'Failed to update client state.'};
         } finally {
           this.busyUuid = '';
         }
@@ -485,16 +510,24 @@
         this.busyUuid = client.uuid;
         this.clientNotice = null;
         try {
-          await apiFetch('./api/clients/unpair', {
+          const response = await apiFetch('./api/clients/unpair', {
             method: 'POST',
             headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({uuid: client.uuid}),
           });
-          this.clientNotice = {
-            type: 'warning',
-            message: `Revoked ${client.name || 'Device'} — certificate removed immediately.`,
-          };
+          const result = response.ok ? await response.json() : {status: false};
+          if (result.status === true) {
+            this.clientNotice = {
+              type: 'warning',
+              message: `Revoked ${client.name || 'Device'} — certificate removed immediately.`,
+            };
+          } else {
+            this.clientNotice = {type: 'danger', message: `Failed to revoke ${client.name || 'Device'}.`};
+          }
           await this.loadClients();
+        } catch (error) {
+          console.error('Failed to revoke client', error);
+          this.clientNotice = {type: 'danger', message: `Failed to revoke ${client.name || 'Device'}.`};
         } finally {
           this.busyUuid = '';
         }

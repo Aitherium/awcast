@@ -41,7 +41,7 @@ Upstream Sunshine is an extraordinary open-source GameStream host, but running i
   }
   ```
 - `GET /api/clients/list` — Lists paired clients with `uuid`, `name`, `enabled`, `input_allowed`, `expires_at`, `expired`, and `remaining_seconds`.
-- `POST /api/clients/permissions` — Live View-Only ↔ Full Control toggle and TTL update (`{"uuid": "...", "input_allowed": false, "expires_at": 1798200000}`). Immediately drops active sessions if expired and resets virtual input state when demoted to View-Only.
+- `POST /api/clients/permissions` — Live View-Only ↔ Full Control toggle and TTL update (`{"uuid": "...", "input_allowed": false, "ttl_seconds": 900}` or `"expires_at": 1798200000`). Immediately drops active sessions if expired and resets virtual input state when demoted to View-Only.
 - `GET /api/awcast/status` — Returns host name, AitherMesh (`100.64.0.0/10`) & LAN IPs, stream/Web UI ports, paired/active client counts, and active WireGuard/AI-GPU profile flags.
 
 ---

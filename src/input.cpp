@@ -339,6 +339,8 @@ namespace input {
 
     int32_t accumulated_vscroll_delta {};  ///< Accumulated vscroll delta.
     int32_t accumulated_hscroll_delta {};  ///< Accumulated hscroll delta.
+
+    std::string client_cert;  ///< Paired client certificate PEM for per-session input permission checks.
   };
 
   /**
@@ -2223,8 +2225,8 @@ namespace input {
       }
     }
 
-    if (!nvhttp::is_active_client_input_allowed()) {
-      BOOST_LOG(verbose) << "Dropping queued remote input packet: active client is view-only"sv;
+    if (!nvhttp::is_client_input_allowed(input->client_cert)) {
+      BOOST_LOG(verbose) << "Dropping queued remote input packet: client is view-only"sv;
       return true;
     }
 
@@ -2317,8 +2319,8 @@ namespace input {
    * @param input_data The input message.
    */
   void passthrough(std::shared_ptr<input_t> &input, std::vector<std::uint8_t> &&input_data) {
-    if (!nvhttp::is_active_client_input_allowed()) {
-      BOOST_LOG(verbose) << "Dropping remote input packet: active client is view-only"sv;
+    if (!nvhttp::is_client_input_allowed(input->client_cert)) {
+      BOOST_LOG(verbose) << "Dropping remote input packet: client is view-only"sv;
       return;
     }
 
@@ -2558,6 +2560,9 @@ namespace input {
           mail->event<input::touch_port_t>(mail::touch_port),
           mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback)
         );
+        if (session_id.starts_with("-----BEGIN CERTIFICATE-----")) {
+          input->client_cert = session_id;
+        }
         state.inputs.try_emplace(std::move(session_id), input);
       }
     }
